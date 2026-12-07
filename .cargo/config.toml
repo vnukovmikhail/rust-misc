@@ -1,0 +1,5 @@
+[alias]
+li = "run -p loginfo --bin"
+t0 = "run -p tests_0 --bin"
+t1 = "run -p tests_1 --bin"
+t2 = "run -p tests_2 --bin"
