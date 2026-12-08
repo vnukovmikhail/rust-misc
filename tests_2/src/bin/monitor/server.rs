@@ -11,7 +11,7 @@ use ratatui::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{broadcast, mpsc},
 };
 
 use crate::common::{ADDR, is_quit};
@@ -19,6 +19,7 @@ use crate::common::{ADDR, is_quit};
 enum ServerEvent {
     Connected(SocketAddr),
     Disconnected(SocketAddr),
+    Message(String),
 }
 
 #[derive(Default)]
@@ -30,7 +31,8 @@ struct ServerState {
 pub async fn run_server(terminal: &mut DefaultTerminal) -> Result<()> {
     let listener = TcpListener::bind(ADDR).await?;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tokio::spawn(accept_loop(listener, tx));
+    let (chat_tx, _) = broadcast::channel(100);
+    tokio::spawn(accept_loop(listener, tx, chat_tx));
 
     let mut state = ServerState::default();
     state.log.push(format!("listening on {ADDR}"));
@@ -49,7 +51,8 @@ pub async fn run_server(terminal: &mut DefaultTerminal) -> Result<()> {
                 ServerEvent::Disconnected(addr) => {
                     state.clients.retain(|a| *a != addr);
                     state.log.push(format!("{addr} disconnected"));
-                }
+                },
+                ServerEvent::Message(msg) => state.log.push(msg),
             },
             maybe_event = events.next() => match maybe_event {
                 Some(Ok(event)) if is_quit(&event) => return Ok(()),
@@ -61,10 +64,14 @@ pub async fn run_server(terminal: &mut DefaultTerminal) -> Result<()> {
     }
 }
 
-async fn accept_loop(listener: TcpListener, tx: mpsc::UnboundedSender<ServerEvent>) {
+async fn accept_loop(
+    listener: TcpListener,
+    tx: mpsc::UnboundedSender<ServerEvent>,
+    chat_tx: broadcast::Sender<String>,
+) {
     while let Ok((stream, addr)) = listener.accept().await {
         let _ = tx.send(ServerEvent::Connected(addr));
-        tokio::spawn(handle_connection(stream, addr, tx.clone()));
+        tokio::spawn(handle_connection(stream, addr, tx.clone(), chat_tx.clone()));
     }
 }
 
@@ -72,14 +79,41 @@ async fn handle_connection(
     stream: TcpStream,
     addr: SocketAddr,
     tx: mpsc::UnboundedSender<ServerEvent>,
+    chat_tx: broadcast::Sender<String>,
 ) {
+    let mut chat_rx = chat_tx.subscribe();
     let (reader, mut writer) = stream.into_split();
     let _ = writer
         .write_all(format!("Welcome! You are {addr}\n").as_bytes())
         .await;
 
     let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(_line)) = lines.next_line().await {}
+
+    loop {
+        tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(text)) => {
+                   let text = text.trim();
+                   if text.is_empty() {
+                      continue;
+                   }
+                   let msg = format!("{addr}: {text}");
+                   let _ = tx.send(ServerEvent::Message(msg.clone()));
+                   let _ = chat_tx.send(msg);
+                }
+                _ => break,
+            },
+            msg = chat_rx.recv() => match msg {
+                Ok(m) => {
+                    if writer.write_all(format!("{m}\n").as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
 
     let _ = tx.send(ServerEvent::Disconnected(addr));
 }
