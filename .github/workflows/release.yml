@@ -1,0 +1,56 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: monitor-linux-x86_64
+            bin_path: target/x86_64-unknown-linux-gnu/release/monitor
+            release_file: monitor-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: monitor-windows-x86_64
+            bin_path: target/x86_64-pc-windows-msvc/release/monitor.exe
+            release_file: monitor-windows-x86_64.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build monitor binary
+        run: cargo build --release --target ${{ matrix.target }} -p tests_2 --bin monitor
+
+      - name: Prepare release asset
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "${{ matrix.bin_path }}" -Destination "dist/${{ matrix.release_file }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.release_file }}
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/${{ matrix.release_file }}
+          generate_release_notes: true
